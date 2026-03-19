@@ -287,7 +287,7 @@
     sessionCacheSize        20000
     sessionCacheTimeout     300
     }
-    SSLEND
+SSLEND
             echoY "Added vhssl block to $VHCONF" ""
         else
             echoY "vhssl block already present in $VHCONF (skipping)" ""
@@ -303,7 +303,7 @@
     secure                  1
     map                     $D $D
     }
-    LEND
+LEND
                 echoY "Created SSL listener and mapped $D" ""
             else
                 # Add map line to existing SSL listener if missing
@@ -394,64 +394,104 @@
             sed -i "/listener\b/a \ \ map                     $DOMAIN $DOMAIN" -i.bkp /usr/local/lsws/conf/httpd_config.conf
                 VHOSTCONF=$SERVER_ROOT/conf/vhosts/$DOMAIN/vhconf.conf
 
-                cat >> $SERVER_ROOT/conf/httpd_config.conf <<END 
+                cat >> $SERVER_ROOT/conf/httpd_config.conf <<END
 
-    virtualhost $DOMAIN {
-    vhRoot                  $SITEPATH
-    configFile              $VHOSTCONF
-    allowSymbolLink         1
-    enableScript            1
-    restrained              0
-    setUIDMode              2
-    }
+virtualhost $DOMAIN {
+vhRoot                  $SITEPATH
+configFile              $VHOSTCONF
+allowSymbolLink         1
+enableScript            1
+restrained              0
+setUIDMode              2
+}
 
-    END
-        
+END
+
                 mkdir -p $SERVER_ROOT/conf/vhosts/$DOMAIN/
-                            cat > $VHOSTCONF <<END 
-    docRoot                   \$VH_ROOT/
-    vhDomain                  $DOMAIN
-    enableGzip                1
-    errorlog  {
-    useServer               1
-    }
-    accesslog $SERVER_ROOT/logs/$DOMAIN/access.log {
-    useServer               0
-    logHeaders              3
-    rollingSize             100M
-    keepDays                30
-    compressArchive         1
-        logFormat               %h %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agent}i\"
-    }
-    index  {
-    useServer               0
-    indexFiles              index.html, index.php
-    autoIndex               0
-    autoIndexURI            /_autoindex/default.php
-    }
-    errorpage 404 {
-    url                     /404.html
-    }
-    expires  {
-    enableExpires           1
-    }
-    accessControl  {
-    allow                   *
-    }
-    rewrite  {
-    enable                  0
-    logLevel                0
-    }
+                cat > $VHOSTCONF <<END
+docRoot                   \$VH_ROOT/
+vhDomain                  $DOMAIN
+enableGzip                1
+errorlog  {
+useServer               1
+}
+accesslog $SERVER_ROOT/logs/$DOMAIN/access.log {
+useServer               0
+logHeaders              3
+rollingSize             100M
+keepDays                30
+compressArchive         1
+    logFormat               %h %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agent}i\"
+}
+index  {
+useServer               0
+indexFiles              index.html, index.php
+autoIndex               0
+autoIndexURI            /_autoindex/default.php
+}
+errorpage 404 {
+url                     /404.html
+}
+expires  {
+enableExpires           1
+}
+accessControl  {
+allow                   *
+}
+rewrite  {
+enable                  1
+autoLoadHtaccess         1
+logLevel                0
+}
 
-    END
+END
                 chown -R lsadm:lsadm $SERVER_ROOT/conf/
             fi
-            
-            
         else
             echoR "$SERVER_ROOT/conf/httpd_config.conf is missing."
             ALLERRORS=1
         fi
+    }
+
+    # Ensure rewrite is enabled and .htaccess is auto-loaded for a vhost config
+    fn_enable_rewrite_htaccess_vhost() {
+        local D="$1"
+        [ -z "$D" ] && echoR "fn_enable_rewrite_htaccess_vhost: domain missing" && return 1
+
+        local VHCONF="$SERVER_ROOT/conf/vhosts/$D/vhconf.conf"
+        if [ ! -f "$VHCONF" ]; then
+            echoR "vHost config $VHCONF not found"
+            return 1
+        fi
+
+        # Rewrite block exists: enforce enable=1 and autoLoadHtaccess=1.
+        if grep -qi '^rewrite[[:space:]]*{' "$VHCONF"; then
+            sed -i '/^rewrite[[:space:]]*{/,/^}/ s/^enable[[:space:]]\+0/enable                  1/' "$VHCONF"
+            sed -i '/^rewrite[[:space:]]*{/,/^}/ s/^enable[[:space:]]\+1/enable                  1/' "$VHCONF"
+
+            if ! sed -n '/^rewrite[[:space:]]*{/,/^}/p' "$VHCONF" | grep -q '^autoLoadHtaccess'; then
+                awk '
+                    BEGIN{inrw=0}
+                    /^rewrite[[:space:]]*{/ {inrw=1; print; next}
+                    inrw && /^}/ {print "autoLoadHtaccess         1"; print; inrw=0; next}
+                    {print}
+                ' "$VHCONF" > "$VHCONF.tmp" && mv "$VHCONF.tmp" "$VHCONF"
+            else
+                sed -i '/^rewrite[[:space:]]*{/,/^}/ s/^autoLoadHtaccess[[:space:]]\+[01]/autoLoadHtaccess         1/' "$VHCONF"
+            fi
+        else
+            cat >> "$VHCONF" <<ENDRW
+rewrite  {
+enable                  1
+autoLoadHtaccess         1
+logLevel                0
+}
+
+ENDRW
+        fi
+
+        echoY "Enabled Rewrite and Auto Load from .htaccess for $D" ""
+        return 0
     }
 
 
@@ -544,11 +584,12 @@
         if [ ! -f "$HTML_DIR/index.html" ]; then
             cat > "$HTML_DIR/index.html" <<EOM
     <!doctype html><title>$DOMAIN</title><h1>It works! ($DOMAIN)</h1>
-    EOM
+EOM
         fi
 
         # Configure httpd (reuses existing function expecting DOMAIN & SITEPATH)
         fn_config_httpd
+        fn_enable_rewrite_htaccess_vhost "$DOMAIN"
         echoY "Domain added. You may now choose 'Install SSL On Domain' for certificates." ""
         fn_graceful_restart
     }
@@ -669,6 +710,7 @@
     fn_install_info
     fn_install_site
     fn_config_httpd
+    fn_enable_rewrite_htaccess_vhost "$DOMAIN"
     fn_install_ssl
     fn_enable_ssl_vhost "$DOMAIN" 2>/dev/null || true
     fn_test_domain
